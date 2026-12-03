@@ -227,62 +227,118 @@ if (document.fonts) {
   });
 }
 
-let activeViewTransition = null;
+let programmaticScrollTarget = null;
+let programmaticScrollTimer = null;
+let scrollSpyRaf = null;
 
-function show(id, { updateHash = true, animate = true } = {}) {
+function setActiveNav(id, { updateHash = false, animateDot = true } = {}) {
   const currentActive = document.querySelector('.section-nav a.active');
   if (currentActive && currentActive.getAttribute('href') === '#' + id) {
+    if (updateHash && location.hash !== '#' + id) {
+      history.replaceState(null, '', '#' + id);
+    }
     return;
   }
 
-  const update = () => {
-    if (id === 'writing') {
-      closeWriting();
-    }
-    sections.forEach(s => s.classList.toggle('active', s.id === id));
-    navLinks.forEach(a => {
-      const active = a.getAttribute('href') === '#' + id;
-      a.classList.toggle('active', active);
-      if (active) a.setAttribute('aria-current', 'page');
-      else a.removeAttribute('aria-current');
-    });
-    document.querySelector('.intro').classList.toggle('hidden', id !== 'about');
-    updateNavDot(id, { instant: !animate });
-    if (updateHash) history.replaceState(null, '', '#' + id);
-  };
+  navLinks.forEach(a => {
+    const active = a.getAttribute('href') === '#' + id;
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'location');
+    else a.removeAttribute('aria-current');
+  });
 
-  if (animate) {
-    transition(update);
-  } else {
-    update();
+  updateNavDot(id, { instant: !animateDot });
+  if (updateHash) history.replaceState(null, '', '#' + id);
+}
+
+function clearProgrammaticScrollLock() {
+  programmaticScrollTarget = null;
+  if (programmaticScrollTimer) {
+    clearTimeout(programmaticScrollTimer);
+    programmaticScrollTimer = null;
   }
 }
 
-function transition(update) {
-  if (document.startViewTransition) {
-    if (activeViewTransition) {
-      try {
-        activeViewTransition.skipTransition();
-      } catch (err) {}
-      activeViewTransition = null;
-    }
-    try {
-      activeViewTransition = document.startViewTransition(update);
-      activeViewTransition.finished.finally(() => {
-        activeViewTransition = null;
-      });
-    } catch (err) {
-      update();
-    }
-  } else {
-    update();
+function scrollToSection(id, { updateHash = true, animate = true } = {}) {
+  const target = document.getElementById(id);
+  if (!target) return;
+
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const shouldAnimate = animate && !prefersReducedMotion;
+
+  setActiveNav(id, { updateHash, animateDot: shouldAnimate });
+
+  clearProgrammaticScrollLock();
+  if (shouldAnimate) {
+    programmaticScrollTarget = id;
+    programmaticScrollTimer = setTimeout(clearProgrammaticScrollLock, 700);
   }
+
+  if (id === sections[0]?.id) {
+    window.scrollTo({
+      top: 0,
+      left: 0,
+      behavior: shouldAnimate ? 'smooth' : 'instant'
+    });
+  } else {
+    target.scrollIntoView({
+      behavior: shouldAnimate ? 'smooth' : 'instant',
+      block: 'start'
+    });
+  }
+}
+
+function getActiveSectionFromScroll() {
+  if (!sections.length) return null;
+  if (window.scrollY <= 16) return sections[0].id;
+
+  const docHeight = document.documentElement.scrollHeight;
+  if (window.innerHeight + window.scrollY >= docHeight - 4) {
+    return sections[sections.length - 1].id;
+  }
+
+  const triggerY = Math.min(window.innerHeight * 0.32, 260);
+  let activeId = sections[0].id;
+
+  for (const section of sections) {
+    if (section.getBoundingClientRect().top <= triggerY) {
+      activeId = section.id;
+    } else {
+      break;
+    }
+  }
+
+  return activeId;
+}
+
+window.addEventListener('scroll', () => {
+  if (programmaticScrollTarget) return;
+  if (scrollSpyRaf) return;
+
+  scrollSpyRaf = requestAnimationFrame(() => {
+    scrollSpyRaf = null;
+    const activeId = getActiveSectionFromScroll();
+    if (activeId) {
+      setActiveNav(activeId, { updateHash: false, animateDot: true });
+    }
+  });
+}, { passive: true });
+
+if ('onscrollend' in window) {
+  window.addEventListener('scrollend', () => {
+    if (!programmaticScrollTarget) return;
+    clearProgrammaticScrollLock();
+    const activeId = getActiveSectionFromScroll();
+    if (activeId) {
+      setActiveNav(activeId, { updateHash: false, animateDot: true });
+    }
+  }, { passive: true });
 }
 
 navLinks.forEach(a => {
   a.addEventListener('click', e => {
     e.preventDefault();
-    show(a.getAttribute('href').slice(1));
+    scrollToSection(a.getAttribute('href').slice(1));
   });
 });
 
@@ -304,34 +360,33 @@ document.querySelectorAll('[data-writing-target]').forEach(item => {
   item.addEventListener('click', () => {
     if (!writingList || !writingReader || !writingBack) return;
     const target = item.dataset.writingTarget;
-    transition(() => {
-      writingPanels.forEach(panel => {
-        panel.classList.toggle('active', panel.dataset.writingPanel === target);
-      });
-      writingList.classList.add('hidden');
-      writingReader.classList.add('open');
-      writingBack.classList.add('active');
+    writingPanels.forEach(panel => {
+      panel.classList.toggle('active', panel.dataset.writingPanel === target);
     });
+    writingList.classList.add('hidden');
+    writingReader.classList.add('open');
+    writingBack.classList.add('active');
   });
 });
 
 if (writingBack && writingReader) {
   writingBack.addEventListener('click', () => {
     if (!writingReader.classList.contains('open')) return;
-    transition(closeWriting);
+    closeWriting();
   });
 }
 
-// Show the initial section immediately without adding a URL fragment.
+// Highlight the initial section (or scroll to a valid URL fragment on load).
 const initial = location.hash.slice(1);
-show(initial && document.getElementById(initial) ? initial : 'about', {
-  updateHash: false,
-  animate: false
-});
+const initialTarget = initial && document.getElementById(initial) ? initial : 'about';
+setActiveNav(initialTarget, { updateHash: false, animateDot: false });
 
-// Keep URL fragments from scrolling past the intro when the page opens.
 window.addEventListener('load', () => {
-  window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  if (initialTarget !== 'about') {
+    scrollToSection(initialTarget, { updateHash: false, animate: false });
+  } else {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }
 }, { once: true });
 
 // WebMCP: share existing page content and reversible navigation with browser agents.
@@ -402,7 +457,7 @@ async function registerWebMcpTools() {
         const content = readPortfolioSection(section);
         if (content.error) return content;
         // Apply immediately so the agent observes the completed navigation.
-        show(section, { animate: false });
+        scrollToSection(section, { animate: false });
         return content;
       }
     },
@@ -424,8 +479,8 @@ async function registerWebMcpTools() {
         if (index === -1 || typeof expanded !== 'boolean') {
           return { error: 'Provide a listed company and a boolean expanded value.', availableCompanies: experienceCompanies };
         }
-        show('experience', { animate: false });
         experienceItems[index].classList.toggle('open', expanded);
+        scrollToSection('experience', { animate: false });
         return {
           company,
           expanded,
@@ -455,7 +510,7 @@ document.querySelectorAll('.exp-summary').forEach(summary => {
 });
 
 // Cursor spotlight on bordered cards
-document.querySelectorAll('.exp-item, .writing-item').forEach(card => {
+document.querySelectorAll('.writing-item').forEach(card => {
   let glow = 0, target = 0, raf;
 
   function animate() {
