@@ -229,7 +229,10 @@ if (document.fonts) {
 
 let programmaticScrollTarget = null;
 let programmaticScrollTimer = null;
+let lockedNavTarget = null;
+let lockedScrollY = null;
 let scrollSpyRaf = null;
+let scrollAnimId = null;
 
 function setActiveNav(id, { updateHash = false, animateDot = true } = {}) {
   const currentActive = document.querySelector('.section-nav a.active');
@@ -253,10 +256,35 @@ function setActiveNav(id, { updateHash = false, animateDot = true } = {}) {
 
 function clearProgrammaticScrollLock() {
   programmaticScrollTarget = null;
+  if (lockedNavTarget) {
+    lockedScrollY = window.scrollY;
+  }
   if (programmaticScrollTimer) {
     clearTimeout(programmaticScrollTimer);
     programmaticScrollTimer = null;
   }
+}
+
+function clearUserScrollLock() {
+  lockedNavTarget = null;
+  lockedScrollY = null;
+  if (scrollAnimId) {
+    cancelAnimationFrame(scrollAnimId);
+    scrollAnimId = null;
+  }
+  clearProgrammaticScrollLock();
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function getSectionScrollTargetY(target, id) {
+  if (id === sections[0]?.id) return 0;
+  const scrollMarginTop = parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
+  const rawTop = window.scrollY + target.getBoundingClientRect().top - scrollMarginTop;
+  const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  return Math.max(0, Math.min(rawTop, maxScroll));
 }
 
 function scrollToSection(id, { updateHash = true, animate = true } = {}) {
@@ -268,36 +296,63 @@ function scrollToSection(id, { updateHash = true, animate = true } = {}) {
 
   setActiveNav(id, { updateHash, animateDot: shouldAnimate });
 
+  if (scrollAnimId) {
+    cancelAnimationFrame(scrollAnimId);
+    scrollAnimId = null;
+  }
   clearProgrammaticScrollLock();
-  if (shouldAnimate) {
-    programmaticScrollTarget = id;
-    programmaticScrollTimer = setTimeout(clearProgrammaticScrollLock, 700);
+  lockedNavTarget = id;
+  lockedScrollY = null;
+
+  const startY = window.scrollY;
+  const targetY = getSectionScrollTargetY(target, id);
+  const distance = targetY - startY;
+
+  if (!shouldAnimate || Math.abs(distance) < 2) {
+    window.scrollTo({ top: targetY, left: 0, behavior: 'instant' });
+    lockedScrollY = window.scrollY;
+    return;
   }
 
-  if (id === sections[0]?.id) {
-    window.scrollTo({
-      top: 0,
-      left: 0,
-      behavior: shouldAnimate ? 'smooth' : 'instant'
-    });
-  } else {
-    target.scrollIntoView({
-      behavior: shouldAnimate ? 'smooth' : 'instant',
-      block: 'start'
-    });
+  const duration = Math.min(820, Math.max(520, Math.abs(distance) * 0.45));
+  const startTime = performance.now();
+  programmaticScrollTarget = id;
+  programmaticScrollTimer = setTimeout(clearProgrammaticScrollLock, duration + 120);
+
+  function step(now) {
+    const progress = Math.max(0, Math.min(1, (now - startTime) / duration));
+    const eased = easeInOutCubic(progress);
+    window.scrollTo({ top: startY + distance * eased, left: 0, behavior: 'instant' });
+
+    if (progress < 1) {
+      scrollAnimId = requestAnimationFrame(step);
+    } else {
+      scrollAnimId = null;
+      clearProgrammaticScrollLock();
+    }
   }
+
+  scrollAnimId = requestAnimationFrame(step);
 }
 
 function getActiveSectionFromScroll() {
   if (!sections.length) return null;
   if (window.scrollY <= 16) return sections[0].id;
 
-  const docHeight = document.documentElement.scrollHeight;
-  if (window.innerHeight + window.scrollY >= docHeight - 4) {
+  const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  if (maxScroll > 0 && window.scrollY >= maxScroll - 2) {
     return sections[sections.length - 1].id;
   }
 
-  const triggerY = Math.min(window.innerHeight * 0.32, 260);
+  const baseTriggerY = Math.min(window.innerHeight * 0.32, 260);
+  const bottomTriggerY = window.innerHeight * 0.85;
+  const rampDistance = 240;
+  const remaining = Math.max(0, maxScroll - window.scrollY);
+  const bottomProgress = maxScroll > 0 && remaining < rampDistance
+    ? 1 - remaining / rampDistance
+    : 0;
+  const triggerY = baseTriggerY + (bottomTriggerY - baseTriggerY) * bottomProgress;
+
   let activeId = sections[0].id;
 
   for (const section of sections) {
@@ -311,8 +366,23 @@ function getActiveSectionFromScroll() {
   return activeId;
 }
 
+window.addEventListener('wheel', clearUserScrollLock, { passive: true });
+window.addEventListener('touchstart', clearUserScrollLock, { passive: true });
+window.addEventListener('keydown', e => {
+  if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) {
+    clearUserScrollLock();
+  }
+}, { passive: true });
+
 window.addEventListener('scroll', () => {
   if (programmaticScrollTarget) return;
+  if (lockedNavTarget) {
+    if (lockedScrollY === null || Math.abs(window.scrollY - lockedScrollY) <= 12) {
+      return;
+    }
+    lockedNavTarget = null;
+    lockedScrollY = null;
+  }
   if (scrollSpyRaf) return;
 
   scrollSpyRaf = requestAnimationFrame(() => {
@@ -323,17 +393,6 @@ window.addEventListener('scroll', () => {
     }
   });
 }, { passive: true });
-
-if ('onscrollend' in window) {
-  window.addEventListener('scrollend', () => {
-    if (!programmaticScrollTarget) return;
-    clearProgrammaticScrollLock();
-    const activeId = getActiveSectionFromScroll();
-    if (activeId) {
-      setActiveNav(activeId, { updateHash: false, animateDot: true });
-    }
-  }, { passive: true });
-}
 
 navLinks.forEach(a => {
   a.addEventListener('click', e => {

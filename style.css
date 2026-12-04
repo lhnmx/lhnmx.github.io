@@ -36,7 +36,7 @@ body {
   grid-template-columns: 8.125rem 1fr;
   max-width: 51.25rem;
   margin: 0 auto;
-  padding: 5.5rem 2.5rem 8.75rem;
+  padding: 5.5rem 2.5rem clamp(8.75rem, 35vh, 20rem);
 }
 
 /* ── Sidebar ── */
